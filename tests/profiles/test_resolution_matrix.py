@@ -1396,14 +1396,6 @@ def test_cerebras_qwen_reasoning():
         {
             'json_schema_transformer': InlineDefsJsonSchemaTransformer,
             'ignore_streamed_leading_whitespace': True,
-            'openai_unsupported_model_settings': (
-                'frequency_penalty',
-                'logit_bias',
-                'presence_penalty',
-                'parallel_tool_calls',
-                'service_tier',
-                'openai_service_tier',
-            ),
         }
     )
 
@@ -1412,19 +1404,7 @@ def test_cerebras_llama_non_reasoning():
     from pydantic_ai.providers.cerebras import CerebrasProvider
 
     profile = CerebrasProvider.model_profile('llama-3.3-70b')
-    assert _normalize(profile) == snapshot(
-        {
-            'json_schema_transformer': InlineDefsJsonSchemaTransformer,
-            'openai_unsupported_model_settings': (
-                'frequency_penalty',
-                'logit_bias',
-                'presence_penalty',
-                'parallel_tool_calls',
-                'service_tier',
-                'openai_service_tier',
-            ),
-        }
-    )
+    assert _normalize(profile) == snapshot({'json_schema_transformer': InlineDefsJsonSchemaTransformer})
 
 
 # =============================================================================

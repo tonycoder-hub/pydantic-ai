@@ -9,17 +9,26 @@ from vcr.cassette import Cassette
 from pydantic_ai import Agent, ModelRequest, ModelResponse, TextPart, ThinkingPart
 from pydantic_ai._warnings import PydanticAIDeprecationWarning
 from pydantic_ai.direct import model_request
+from pydantic_ai.models import ModelRequestParameters
 from pydantic_ai.profiles import DEFAULT_THINKING_TAGS
+from pydantic_ai.settings import ModelSettings
+from pydantic_ai.tools import ToolDefinition
 
+from .._inline_snapshot import snapshot
 from ..conftest import iter_message_parts, try_import
 
 with try_import() as imports_successful:
+    from openai.types.chat.chat_completion_message import ChatCompletionMessage
+
     from pydantic_ai.models.cerebras import (
         CerebrasModel,
         CerebrasModelSettings,
         _cerebras_settings_to_openai_settings,  # pyright: ignore[reportPrivateUsage]
     )
+    from pydantic_ai.models.openai import OpenAIChatModelSettings
     from pydantic_ai.providers.cerebras import CerebrasProvider
+
+    from .mock_openai import MockOpenAI, completion_message, get_mock_chat_completion_kwargs
 
 
 pytestmark = [
@@ -178,3 +187,57 @@ async def test_cerebras_clear_thinking_default_for_tags_path():
     zai_override, _ = zai.prepare_request(CerebrasModelSettings(cerebras_clear_thinking=True), params)
     assert zai_override is not None
     assert cast(dict[str, Any], zai_override.get('extra_body', {})).get('clear_thinking') is True
+
+
+async def test_cerebras_forwards_penalties_logit_bias_and_service_tier(allow_model_requests: None):
+    """Cerebras accepts the OpenAI penalties, `logit_bias`, `parallel_tool_calls` and `service_tier`, so none are dropped.
+
+    The provider profile used to strip all of them via `openai_unsupported_model_settings`, citing a
+    "currently unsupported OpenAI features" section that no longer exists; the chat-completions reference
+    documents every one today. See <https://inference-docs.cerebras.ai/api-reference/chat-completions>.
+
+    Not a VCR test: the drop happened while building the request, after `prepare_request`, so only the
+    outgoing SDK call shows it — and a cassette would keep matching a request that stopped carrying the
+    fields, which is the regression this pins.
+    """
+    mock_client = MockOpenAI.create_mock(
+        [completion_message(ChatCompletionMessage(content='4', role='assistant')) for _ in range(2)]
+    )
+    model = CerebrasModel('llama-3.3-70b', provider=CerebrasProvider(openai_client=mock_client))
+    tool = ToolDefinition(name='add', description='Add two numbers.', parameters_json_schema={'type': 'object'})
+
+    await model_request(
+        model,
+        [ModelRequest.user_text_prompt('What is 2 + 2?')],
+        model_settings=ModelSettings(
+            frequency_penalty=0.5,
+            logit_bias={'1234': 1},
+            presence_penalty=0.25,
+            parallel_tool_calls=False,
+            service_tier='flex',
+        ),
+        # `parallel_tool_calls` only rides along on a request that carries tools.
+        model_request_parameters=ModelRequestParameters(function_tools=[tool]),
+    )
+    await model_request(
+        model,
+        [ModelRequest.user_text_prompt('What is 2 + 2?')],
+        # The provider-namespaced twin keeps its documented precedence over the unified setting.
+        model_settings=OpenAIChatModelSettings(service_tier='flex', openai_service_tier='priority'),
+    )
+
+    forwarded = ('frequency_penalty', 'logit_bias', 'presence_penalty', 'parallel_tool_calls', 'service_tier')
+    assert [
+        {k: v for k, v in call.items() if k in forwarded} for call in get_mock_chat_completion_kwargs(mock_client)
+    ] == snapshot(
+        [
+            {
+                'parallel_tool_calls': False,
+                'frequency_penalty': 0.5,
+                'logit_bias': {'1234': 1},
+                'presence_penalty': 0.25,
+                'service_tier': 'flex',
+            },
+            {'service_tier': 'priority'},
+        ]
+    )
