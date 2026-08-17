@@ -5134,6 +5134,26 @@ async def test_reasoning_model_does_not_mutate_caller_settings(allow_model_reque
     assert shared_settings == {'temperature': 0.5, 'top_p': 0.9}
 
 
+async def test_openai_unsupported_model_settings_profile_drops_only_the_listed_settings(allow_model_requests: None):
+    """`openai_unsupported_model_settings` keeps a setting off the wire for an API that rejects it.
+
+    No built-in profile sets it, so this is the only exercise of the field a user or a third-party provider
+    reaches for when its OpenAI-compatible API rejects something the OpenAI schema accepts.
+    """
+    mock_client = MockOpenAI.create_mock(completion_message(ChatCompletionMessage(content='hi', role='assistant')))
+    m = OpenAIChatModel(
+        'foobar',
+        provider=OpenAIProvider(openai_client=mock_client),
+        profile=OpenAIModelProfile(openai_unsupported_model_settings=('presence_penalty',)),
+    )
+
+    await Agent(m).run('hello', model_settings=ModelSettings(presence_penalty=0.5, frequency_penalty=0.25))
+
+    kwargs = get_mock_chat_completion_kwargs(mock_client)[0]
+    assert 'presence_penalty' not in kwargs
+    assert kwargs['frequency_penalty'] == 0.25
+
+
 async def test_openai_model_cerebras_provider(allow_model_requests: None, cerebras_api_key: str):
     m = OpenAIChatModel('llama3.3-70b', provider=CerebrasProvider(api_key=cerebras_api_key))
     agent = Agent(m)

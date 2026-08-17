@@ -548,7 +548,8 @@ def _drop_unsupported_params(profile: OpenAIModelProfile, model_settings: OpenAI
 
     Mutates `model_settings`.
 
-    Used currently only by Cerebras
+    No built-in profile sets `openai_unsupported_model_settings`; it's there for users and providers
+    whose OpenAI-compatible API rejects a setting the OpenAI schema accepts.
     """
     for setting in profile.get('openai_unsupported_model_settings', ()):
         model_settings.pop(setting, None)
