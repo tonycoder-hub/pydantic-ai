@@ -3709,3 +3709,67 @@ async def test_parallel_tool_calls_stream(allow_model_requests: None) -> None:
         text = await result.get_output()
     assert text == 'hello'
     assert mock_client.chat_completion_kwargs[-1]['parallel_tool_calls'] is True
+
+
+#####################
+## Tool call arguments
+#####################
+
+
+@pytest.mark.parametrize(
+    'args,expected_arguments',
+    [
+        pytest.param(
+            '{"query": "bad query", "file_ids":[4556]</parameter>\n<parameter name="limit": 8}',
+            '{"INVALID_JSON":"{\\"query\\": \\"bad query\\", \\"file_ids\\":[4556]</parameter>\\n<parameter name=\\"limit\\": 8}"}',
+            id='malformed-json-string',
+        ),
+        pytest.param('{"query": "good query"}', '{"query": "good query"}', id='json-string'),
+        pytest.param({'query': 'good query'}, {'query': 'good query'}, id='dict'),
+        pytest.param('', {}, id='empty-string'),
+        pytest.param(None, {}, id='none'),
+    ],
+)
+async def test_mistral_tool_call_args_on_the_wire(
+    allow_model_requests: None, args: str | dict[str, Any] | None, expected_arguments: str | dict[str, Any]
+) -> None:
+    """A malformed args string is degraded to the `INVALID_JSON` wrapper; every other shape is sent as it was.
+
+    Regression test for https://github.com/pydantic/pydantic-ai/issues/7101: Mistral replayed
+    `ToolCallPart.args` verbatim, so a malformed string went back out on every subsequent request of
+    the run — the failure mode https://github.com/pydantic/pydantic-ai/issues/7042 describes — including
+    the retry the malformed args themselves triggered.
+
+    No cassette: Mistral types `arguments` as an object *or* a string and accepts either, so a live
+    recording can't exercise the rejection — the party that rejects is a Mistral-compatible gateway
+    fronting an object-typed backend, which we have no way to record against. The assertion is
+    therefore on `MockMistralAI.chat_completion_kwargs` (pre-serialization SDK kwargs), which is also
+    where the object-vs-string distinction is visible.
+    """
+    c = completion_message(MistralAssistantMessage(content='Here is the corrected result.', role='assistant'))
+    mock_client = MockMistralAI.create_mock(c)
+    m = MistralModel('mistral-large-latest', provider=MistralProvider(mistral_client=mock_client))
+    agent = Agent(m)
+
+    result = await agent.run(
+        'Please fix the tool call and try again.',
+        message_history=[
+            ModelResponse(
+                parts=[ToolCallPart(tool_name='search_knowledge', tool_call_id='call_123', args=args)],
+                timestamp=datetime(2025, 1, 1, tzinfo=timezone.utc),
+            ),
+            ModelRequest(
+                parts=[
+                    RetryPromptPart(
+                        tool_name='search_knowledge',
+                        tool_call_id='call_123',
+                        content='Invalid JSON: expected `,` or `}` at line 1 column 99',
+                    )
+                ]
+            ),
+        ],
+    )
+    assert result.output == 'Here is the corrected result.'
+
+    assistant_message = get_mock_chat_completion_kwargs(mock_client)[0]['messages'][0]
+    assert [tool_call.function.arguments for tool_call in assistant_message.tool_calls] == [expected_arguments]
