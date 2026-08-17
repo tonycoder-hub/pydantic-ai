@@ -1712,36 +1712,28 @@ async def download_item(
         return DownloadedItem[bytes](data=data, data_type=data_type)
 
 
-_VERIFIABLE_IMAGE_MEDIA_TYPES: frozenset[str] = frozenset(get_args(ImageMediaType))
-"""The image media types `_detect_image_media_type` has a signature for, i.e. the claims we're able to check."""
-
-
-def _detect_image_media_type(data: bytes) -> ImageMediaType | None:
-    """Detect an image's media type from its magic bytes, or `None` if we have no signature for the format."""
-    if data.startswith(b'\x89PNG\r\n\x1a\n'):
-        return 'image/png'
-    elif data.startswith(b'\xff\xd8\xff'):
-        return 'image/jpeg'
-    elif data.startswith((b'GIF87a', b'GIF89a')):
-        return 'image/gif'
-    elif data.startswith(b'RIFF') and data[8:12] == b'WEBP':
-        return 'image/webp'
-    else:
-        return None
+_IMAGE_SIGNATURES: dict[ImageMediaType, Callable[[bytes], bool]] = {
+    'image/png': lambda data: data.startswith(b'\x89PNG\r\n\x1a\n'),
+    'image/jpeg': lambda data: data.startswith(b'\xff\xd8\xff'),
+    'image/gif': lambda data: data.startswith((b'GIF87a', b'GIF89a')),
+    'image/webp': lambda data: data.startswith(b'RIFF') and data[8:12] == b'WEBP',
+}
+"""Magic bytes of the image formats we're able to recognize, and so to check a declared media type against."""
 
 
 def _verified_image_media_type(media_type: str, data: bytes, url: str) -> str:
-    """Resolve the media type of a downloaded `ImageUrl` from its bytes rather than the declared type.
+    """Resolve the media type of a downloaded `ImageUrl` from its bytes rather than from the declared type.
 
-    The server that chose the declared type also chose the bytes, so it can't vouch for them: we take the
-    signature as authoritative, and reject bytes that fail a declared type we know how to verify. A declared
+    The server that declared the media type also chose the bytes, so it can't vouch for them: we take the
+    signature as authoritative, and reject bytes that fail a declared type we're able to check. A declared
     type we have no signature for (e.g. `image/heic`) can only be taken at face value.
     """
-    if detected_media_type := _detect_image_media_type(data):
-        return detected_media_type
+    for signature_media_type, matches_signature in _IMAGE_SIGNATURES.items():
+        if matches_signature(data):
+            return signature_media_type
 
     media_type = media_type.strip().lower()
-    if media_type.startswith('image/') and media_type not in _VERIFIABLE_IMAGE_MEDIA_TYPES:
+    if media_type.startswith('image/') and media_type not in _IMAGE_SIGNATURES:
         return media_type
 
     raise UserError(
