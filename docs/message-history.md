@@ -374,6 +374,11 @@ _(This example is complete, it can be run "as is")_
     `dump_python` → `validate_python` round-trip preserves them exactly. This is the boundary you
     use to persist and reload history.
 
+    The one exception is a [`tool_kind`][pydantic_ai.messages.BaseToolReturnPart.tool_kind] claiming a
+    typed part subclass whose shape the part's own data doesn't fit: it is stripped and the part
+    reloads as its base class, exactly as
+    [`narrow_type`][pydantic_ai.messages.ToolReturnPart.narrow_type] handles it in Python.
+
     The [UI adapters](ui/overview.md) are different: they convert messages to a foreign wire
     protocol (Vercel AI, AG-UI) whose message shape has no place for application-only fields, so
     those fields are dropped entirely. That loss is by design, not a state-loss bug.

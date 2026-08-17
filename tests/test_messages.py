@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Annotated, Any, Literal, cast, get_args, get_origin, overload
 
 import pytest
-from pydantic import TypeAdapter
+from pydantic import TypeAdapter, ValidationError
 from pydantic_core import to_json, to_jsonable_python
 
 from pydantic_ai import (
@@ -2304,14 +2304,82 @@ def test_narrow_type_upgrades_json_string_content():
 
 
 def test_stripped_tool_kind_part_survives_roundtrip():
-    """A base part that kept an unvalidatable `tool_kind` would be routed back to the typed subclass
-    by the discriminator and fail validation on reload; stripping it preserves the round-trip."""
+    """A base part whose `tool_kind` was stripped by the narrower reloads as that same base part,
+    rather than being routed back to the typed subclass by the discriminator."""
     invalid = ToolReturnPart(
         tool_name='load_capability', tool_call_id='c1', content='not-a-dict', tool_kind='capability-load'
     )
     messages: list[ModelMessage] = [ModelRequest(parts=[ToolReturnPart.narrow_type(invalid)])]
     reloaded = ModelMessagesTypeAdapter.validate_python(ModelMessagesTypeAdapter.dump_python(messages))
     assert type(reloaded[0].parts[0]) is ToolReturnPart
+
+
+def test_roundtrip_strips_unsubstantiated_tool_kind():
+    """Deserialization mirrors `narrow_type`: a `tool_kind` whose typed subclass doesn't accept the
+    part's data is stripped and the part reloads as its base class, instead of the round-trip failing.
+
+    Not reachable through one public flow (see `test_narrow_type_strips_unsubstantiated_tool_kind_set_on_part`),
+    so all four part classes are pinned directly here.
+    """
+    response_parts = [
+        ToolCallPart(tool_name='load_capability', args={'name': 'oops'}, tool_kind='capability-load'),
+        NativeToolCallPart(tool_name='tool_search', args={'bad': 1}, tool_kind='tool-search'),
+        NativeToolReturnPart(tool_name='tool_search', tool_call_id='c1', content='oops', tool_kind='tool-search'),
+    ]
+    request_parts = [
+        ToolReturnPart(
+            tool_name='load_capability', tool_call_id='c2', content='not-a-dict', tool_kind='capability-load'
+        )
+    ]
+    messages: list[ModelMessage] = [ModelResponse(parts=response_parts), ModelRequest(parts=request_parts)]
+
+    reloaded = ModelMessagesTypeAdapter.validate_json(ModelMessagesTypeAdapter.dump_json(messages))
+
+    assert list(reloaded[0].parts) == [replace(part, tool_kind=None) for part in response_parts]
+    assert list(reloaded[1].parts) == [replace(part, tool_kind=None) for part in request_parts]
+
+
+def test_roundtrip_keeps_promoting_substantiated_tool_kind():
+    """The strip-on-mismatch fallback doesn't get in the way of the typed-subclass promotion a
+    round-trip of framework-emitted parts relies on."""
+    messages: list[ModelMessage] = [
+        ModelResponse(
+            parts=[ToolCallPart(tool_name='load_capability', args={'id': 'foo'}, tool_kind='capability-load')]
+        ),
+        ModelRequest(
+            parts=[
+                ToolReturnPart(
+                    tool_name='load_capability',
+                    tool_call_id='c1',
+                    content={'instructions': 'hi'},
+                    tool_kind='capability-load',
+                )
+            ]
+        ),
+    ]
+
+    reloaded = ModelMessagesTypeAdapter.validate_json(ModelMessagesTypeAdapter.dump_json(messages))
+
+    assert type(reloaded[0].parts[0]) is LoadCapabilityCallPart
+    assert type(reloaded[1].parts[0]) is LoadCapabilityReturnPart
+
+
+@pytest.mark.parametrize(
+    'part',
+    [
+        pytest.param('not-a-part', id='not-a-dict'),
+        pytest.param({'part_kind': 'tool-return', 'tool_kind': 'not-a-tool-kind'}, id='unregistered-tool-kind'),
+        pytest.param(
+            {'part_kind': 'tool-return', 'tool_kind': 'capability-load', 'timestamp': 'not-a-timestamp'},
+            id='invalid-as-base-part-too',
+        ),
+    ],
+)
+def test_roundtrip_still_rejects_invalid_parts(part: Any):
+    """The fallback only recovers an unsubstantiated `tool_kind`: anything the base part can't
+    validate either still raises."""
+    with pytest.raises(ValidationError):
+        ModelMessagesTypeAdapter.validate_python([{'kind': 'request', 'parts': [part]}])
 
 
 def test_narrow_message_parts_promotes_valid_claims_and_leaves_plain_parts():

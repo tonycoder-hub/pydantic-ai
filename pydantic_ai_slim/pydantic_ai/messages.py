@@ -1576,9 +1576,9 @@ class ToolReturnPart(BaseToolReturnPart):
 
         Best-effort: returns the part unchanged when the `tool_kind` (kwarg or on the part) resolves to
         no registered subclass, and strips an unsubstantiated `tool_kind` when the part's data doesn't
-        validate against that subclass — keeping it on a base part would break a
-        [`ModelMessagesTypeAdapter`][pydantic_ai.messages.ModelMessagesTypeAdapter] round-trip. For
-        direct construction; Pydantic deserialization promotes automatically via the discriminated union.
+        validate against that subclass — keeping it on a base part would claim a shape the part doesn't
+        have. For direct construction; Pydantic deserialization promotes automatically via the
+        discriminated union, and strips the same way on mismatch.
         """
         return _narrow_return(part, _TOOL_RETURN_NARROWERS, tool_kind)
 
@@ -1616,9 +1616,9 @@ class NativeToolReturnPart(BaseToolReturnPart):
 
         Best-effort: returns the part unchanged when the `tool_kind` (kwarg or on the part) resolves to
         no registered subclass, and strips an unsubstantiated `tool_kind` when the part's data doesn't
-        validate against that subclass — keeping it on a base part would break a
-        [`ModelMessagesTypeAdapter`][pydantic_ai.messages.ModelMessagesTypeAdapter] round-trip. For
-        direct construction; Pydantic deserialization promotes automatically via the discriminated union.
+        validate against that subclass — keeping it on a base part would claim a shape the part doesn't
+        have. For direct construction; Pydantic deserialization promotes automatically via the
+        discriminated union, and strips the same way on mismatch.
         """
         return _narrow_return(part, _NATIVE_RETURN_NARROWERS, tool_kind)
 
@@ -2280,9 +2280,9 @@ class ToolCallPart(BaseToolCallPart):
 
         Best-effort: returns the part unchanged when the `tool_kind` (kwarg or on the part) resolves to
         no registered subclass, and strips an unsubstantiated `tool_kind` when the part's data doesn't
-        validate against that subclass — keeping it on a base part would break a
-        [`ModelMessagesTypeAdapter`][pydantic_ai.messages.ModelMessagesTypeAdapter] round-trip. For
-        direct construction; Pydantic deserialization promotes automatically via the discriminated union.
+        validate against that subclass — keeping it on a base part would claim a shape the part doesn't
+        have. For direct construction; Pydantic deserialization promotes automatically via the
+        discriminated union, and strips the same way on mismatch.
         """
         return _narrow_call(part, _TOOL_CALL_NARROWERS, tool_kind)
 
@@ -2337,9 +2337,9 @@ class NativeToolCallPart(BaseToolCallPart):
 
         Best-effort: returns the part unchanged when the `tool_kind` (kwarg or on the part) resolves to
         no registered subclass, and strips an unsubstantiated `tool_kind` when the part's data doesn't
-        validate against that subclass — keeping it on a base part would break a
-        [`ModelMessagesTypeAdapter`][pydantic_ai.messages.ModelMessagesTypeAdapter] round-trip. For
-        direct construction; Pydantic deserialization promotes automatically via the discriminated union.
+        validate against that subclass — keeping it on a base part would claim a shape the part doesn't
+        have. For direct construction; Pydantic deserialization promotes automatically via the
+        discriminated union, and strips the same way on mismatch.
         """
         return _narrow_call(part, _NATIVE_CALL_NARROWERS, tool_kind)
 
@@ -2433,6 +2433,27 @@ from ._tool_search import (  # noqa: E402  (intentional late import: typed subcl
 )
 
 
+def _validate_part_or_strip_tool_kind(v: Any, handler: pydantic.ValidatorFunctionWrapHandler) -> Any:
+    """Validate a part, retrying as its base class when its `tool_kind` claims a typed subclass its data doesn't fit.
+
+    The discriminators below route a `(part_kind, tool_kind)` pair straight to the typed subclass, so
+    without this a part carrying an unsubstantiated `tool_kind` (a provider error string as a
+    tool-search `content`, say) would fail deserialization outright. Retrying with the claim cleared
+    mirrors the strip-on-mismatch contract of `narrow_type` (see `_narrow_return`), so a
+    [`ModelMessagesTypeAdapter`][pydantic_ai.messages.ModelMessagesTypeAdapter] round-trip yields the
+    same base part the Python narrower does instead of raising.
+    """
+    try:
+        return handler(v)
+    except pydantic.ValidationError:
+        if not isinstance(v, dict):
+            raise
+        v_dict = cast(dict[str, Any], v)
+        if (v_dict.get('part_kind'), v_dict.get('tool_kind')) not in _TYPED_PART_TAGS:
+            raise
+        return handler({**v_dict, 'tool_kind': None})
+
+
 def _model_request_part_discriminator(v: Any) -> str | None:
     """Callable discriminator for [`ModelRequestPart`][pydantic_ai.messages.ModelRequestPart].
 
@@ -2470,6 +2491,7 @@ ModelRequestPart = Annotated[
     | Annotated[RetryPromptPart, pydantic.Tag('retry-prompt')]
     | Annotated[ToolAvailabilityDeltaPart, pydantic.Tag('tool-availability-delta')],
     pydantic.Discriminator(_model_request_part_discriminator),
+    pydantic.WrapValidator(_validate_part_or_strip_tool_kind),
 ]
 """A message part sent by Pydantic AI to a model."""
 
@@ -2515,6 +2537,7 @@ ModelResponsePart = Annotated[
     | Annotated[FilePart, pydantic.Tag('file')]
     | Annotated[SpeechPart, pydantic.Tag('speech')],
     pydantic.Discriminator(_model_response_part_discriminator),
+    pydantic.WrapValidator(_validate_part_or_strip_tool_kind),
 ]
 """A message part returned by a model."""
 
