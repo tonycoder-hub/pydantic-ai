@@ -1,10 +1,11 @@
 import re
+from pathlib import Path
 from unittest.mock import patch
 
 import httpx
 import pytest
 
-from pydantic_ai import AudioUrl, BinaryContent, DocumentUrl, ImageUrl, VideoUrl
+from pydantic_ai import AudioUrl, DocumentUrl, ImageUrl, VideoUrl
 from pydantic_ai.models import UserError, download_item
 
 from ..conftest import IsInstance, IsStr
@@ -88,7 +89,8 @@ async def test_download_item_rejects_oversized_body(
 _HTML = b'<!doctype html><html><body><h1>not an image</h1></body></html>'
 _PNG = b'\x89PNG\r\n\x1a\n' + b'\x00' * 8
 _GIF = b'GIF89a' + b'\x00' * 8
-_WEBP = b'RIFF\x24\x00\x00\x00WEBPVP8 '
+_WEBP = b'RIFF' + b'\x00' * 4 + b'WEBPVP8 '
+_JPEG = (Path(__file__).parents[1] / 'assets' / 'kiwi.jpg').read_bytes()
 
 
 def _serve(monkeypatch: pytest.MonkeyPatch, content: bytes, content_type: str | None) -> None:
@@ -118,7 +120,7 @@ def _serve(monkeypatch: pytest.MonkeyPatch, content: bytes, content_type: str | 
         pytest.param('image/webp', _WEBP, 'image/webp', id='honest-webp'),
         pytest.param('application/octet-stream', _PNG, 'image/png', id='octet-stream-carrying-an-image'),
         pytest.param(None, _PNG, 'image/png', id='no-content-type'),
-        pytest.param('image/png', None, 'image/jpeg', id='mislabeled-but-genuine-image'),
+        pytest.param('image/png', _JPEG, 'image/jpeg', id='mislabeled-but-genuine-image'),
         pytest.param(' IMAGE/PNG ;charset=binary', _PNG, 'image/png', id='messy-content-type'),
         # We have no signature to check `image/heic` against, so its bytes have to be taken at face value.
         pytest.param('image/heic', _HTML, 'image/heic', id='unverifiable-image-type'),
@@ -126,13 +128,11 @@ def _serve(monkeypatch: pytest.MonkeyPatch, content: bytes, content_type: str | 
 )
 async def test_download_item_image_media_type_is_taken_from_the_bytes(
     content_type: str | None,
-    content: bytes | None,
+    content: bytes,
     media_type: str,
-    image_content: BinaryContent,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A downloaded image's media type comes from its own signature, not from the server-controlled header."""
-    content = image_content.data if content is None else content
     _serve(monkeypatch, content, content_type)
 
     downloaded_item = await download_item(ImageUrl(url='https://93.184.215.14/image.png'), data_format='bytes')
