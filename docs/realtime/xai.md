@@ -25,8 +25,8 @@ the connection requires the API key.
 Use a Grok Voice ID such as `grok-voice-latest` or a pinned `grok-voice-think-*` model.
 `grok-voice-latest` follows xAI's current flagship and can change underneath an application; pin a
 version when behavior must remain stable. Use the
-[official xAI voice documentation](https://docs.x.ai/docs/guides/voice-agent) for the canonical
-model list.
+[official xAI speech-to-speech documentation](https://docs.x.ai/developers/model-capabilities/audio/speech-to-speech#model-selection)
+for the canonical model list.
 
 ## Settings
 
