@@ -41,6 +41,8 @@ from ..messages import (
     FileUrl,
     FinalResultEvent,
     FinishReason,
+    ImageMediaType,
+    ImageUrl,
     InstructionPart,
     ModelMessage,
     ModelRequest,
@@ -1672,7 +1674,7 @@ async def download_item(
             - `extension`: The media type as an extension.
 
     Raises:
-        UserError: If the URL points to a YouTube video.
+        UserError: If the URL points to a YouTube video, or if an `ImageUrl` served content that is not an image.
         ValueError: If the URL uses an unsupported protocol or targets a private/internal
             IP address (unless allow-local is set), or the body exceeds 50 MiB.
     """
@@ -1691,11 +1693,14 @@ async def download_item(
 
     media_type = content_type or item.media_type
 
+    data = response.content
+    if isinstance(item, ImageUrl):
+        media_type = _verified_image_media_type(media_type, data, item.url)
+
     data_type = media_type
     if type_format == 'extension':
         data_type = item.format
 
-    data = response.content
     if data_format in ('base64', 'base64_uri'):
         data = base64.b64encode(data).decode('utf-8')
         if data_format == 'base64_uri':
@@ -1705,6 +1710,44 @@ async def download_item(
         return DownloadedItem[str](data=data.decode('utf-8'), data_type=data_type)
     else:
         return DownloadedItem[bytes](data=data, data_type=data_type)
+
+
+_VERIFIABLE_IMAGE_MEDIA_TYPES: frozenset[str] = frozenset(get_args(ImageMediaType))
+"""The image media types `_detect_image_media_type` has a signature for, i.e. the claims we're able to check."""
+
+
+def _detect_image_media_type(data: bytes) -> ImageMediaType | None:
+    """Detect an image's media type from its magic bytes, or `None` if we have no signature for the format."""
+    if data.startswith(b'\x89PNG\r\n\x1a\n'):
+        return 'image/png'
+    elif data.startswith(b'\xff\xd8\xff'):
+        return 'image/jpeg'
+    elif data.startswith((b'GIF87a', b'GIF89a')):
+        return 'image/gif'
+    elif data.startswith(b'RIFF') and data[8:12] == b'WEBP':
+        return 'image/webp'
+    else:
+        return None
+
+
+def _verified_image_media_type(media_type: str, data: bytes, url: str) -> str:
+    """Resolve the media type of a downloaded `ImageUrl` from its bytes rather than the declared type.
+
+    The server that chose the declared type also chose the bytes, so it can't vouch for them: we take the
+    signature as authoritative, and reject bytes that fail a declared type we know how to verify. A declared
+    type we have no signature for (e.g. `image/heic`) can only be taken at face value.
+    """
+    if detected_media_type := _detect_image_media_type(data):
+        return detected_media_type
+
+    media_type = media_type.strip().lower()
+    if media_type.startswith('image/') and media_type not in _VERIFIABLE_IMAGE_MEDIA_TYPES:
+        return media_type
+
+    raise UserError(
+        f'The content downloaded from image URL {url} was served as {media_type!r} '
+        'but is not a PNG, JPEG, GIF or WebP image.'
+    )
 
 
 @cache
