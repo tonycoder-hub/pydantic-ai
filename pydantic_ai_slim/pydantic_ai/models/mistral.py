@@ -487,8 +487,8 @@ class MistralModel(Model[Mistral]):
     def _map_tool_call(t: ToolCallPart) -> MistralToolCall:
         """Maps a pydantic-ai ToolCall to a MistralToolCall."""
         # Mistral takes `arguments` as an object or a JSON string, so each shape keeps the form it came in as.
-        # Only a string can be malformed, and the helper degrades that to the `INVALID_JSON` wrapper instead of
-        # replaying it verbatim on every subsequent request.
+        # Only a string can be malformed, and `args_as_json_str()` degrades that to the `INVALID_JSON` wrapper
+        # rather than replaying it verbatim on every subsequent request.
         arguments = t.args_as_json_str() if t.args and isinstance(t.args, str) else t.args_as_dict()
         return MistralToolCall(
             id=_utils.guard_tool_call_id(t=t),
